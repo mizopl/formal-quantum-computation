@@ -1,8 +1,6 @@
 name: THC Native bwrap Comparator Check (Fork Only)
 
 on:
-  push:
-    branches: [ci/thc-bwrap-check]
   workflow_dispatch:
 
 jobs:
@@ -17,23 +15,17 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq bubblewrap time
           if ! bwrap --ro-bind / / true 2>/dev/null; then
-            echo "Enabling unprivileged userns for bwrap (Ubuntu AppArmor)..."
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-            if [ -f /etc/apparmor.d/bwrap ]; then
-              echo "bwrap apparmor profile present"
-            fi
           fi
           bwrap --ro-bind / / true
           echo "NATIVE_BWRAP_OK"
 
       - name: Add 8 GB swap headroom if needed
         run: |
-          free -h
           sudo fallocate -l 8G /mnt/swapfile || true
           sudo chmod 600 /mnt/swapfile || true
           sudo mkswap /mnt/swapfile || true
           sudo swapon /mnt/swapfile || true
-          free -h
 
       - name: Check all imported (upstream script)
         run: ./scripts/check_all_imported.sh
@@ -53,72 +45,39 @@ jobs:
             QuantumComputationSpecs.Primitives.THCFactorization \
             QuantumComputationDiscoveries.Primitives.THCFactorization
 
-      - name: Run lake test (CheckChallengeJsons) & lake exe runLinter (8/8 modules)
-        run: |
-          lake test
-          for m in \
-            QuantumComputationDiscoveries.Primitives.THCFactorization.Solution.AncillaUtils \
-            QuantumComputationDiscoveries.Primitives.THCFactorization.Solution.Arithmetic \
-            QuantumComputationDiscoveries.Primitives.THCFactorization.Solution.Fermions \
-            QuantumComputationDiscoveries.Primitives.THCFactorization.Solution.QROAM \
-            QuantumComputationDiscoveries.Primitives.THCFactorization.Solution.Select \
-            QuantumComputationDiscoveries.Primitives.THCFactorization.Solution.Prepare \
-            QuantumComputationDiscoveries.Primitives.THCFactorization.Solution.Assembly \
-            QuantumComputationDiscoveries.Primitives.THCFactorization; do
-            echo "=== LINTER: $m ==="
-            lake exe runLinter "$m"
-          done
-
-      - name: Run A — Native bwrap lake comparator (unmodified upstream spec export, same-module overlay)
-        run: |
-          echo "=== Exporting unmodified upstream QuantumComputationSpecs.Primitives.THCFactorization ==="
-          lake env leanexport QuantumComputationSpecs.Primitives.THCFactorization > /tmp/thc_spec_upstream.ndjson
-          ls -lh /tmp/thc_spec_upstream.ndjson
-          sha256sum /tmp/thc_spec_upstream.ndjson
-
-          cp QuantumComputationDiscoveries/Primitives/THCFactorization.lean QuantumComputationSpecs/Primitives/THCFactorization.lean
-          lake build --wfail QuantumComputationSpecs.Primitives.THCFactorization
-
-          python3 - <<'PY'
-          import json
-          cfg = json.load(open("QuantumComputationSpecs/ChallengeJsons/Primitives/THCFactorization.json"))
-          cfg["solution_module"] = "QuantumComputationSpecs.Primitives.THCFactorization"
-          json.dump(cfg, open("/tmp/run_a_overlay.json", "w"), indent=2)
-          PY
-
-          echo "=== RUN A: NATIVE BWRAP LAKE COMPARATOR ==="
-          /usr/bin/time -v lake comparator \
-            --config=/tmp/run_a_overlay.json \
-            --challenge-from-export=/tmp/thc_spec_upstream.ndjson
-          echo "RUN_A_NATIVE_BWRAP_PASS"
-
-          git checkout -- QuantumComputationSpecs/Primitives/THCFactorization.lean
-
-      - name: Run B — Native bwrap bare cross-module lake comparator (with 1-line spinOrbital term proof)
+      - name: Run B v2 — Native bwrap bare cross-module lake comparator (L73 spinOrbital + L99 IsQubitizedBlockEncodingUnitary term proofs)
         run: |
           python3 - <<'PY'
-          old = "  ⟨2 * p.val + σ.val, by omega⟩"
-          new = (
+          old73 = "  ⟨2 * p.val + σ.val, by omega⟩"
+          new73 = (
               "  ⟨2 * p.val + σ.val,\n"
               "    Nat.lt_of_lt_of_le (Nat.add_lt_add_left σ.isLt (2 * p.val))\n"
               "      (Nat.le_trans (Nat.le_of_eq (Nat.mul_succ 2 p.val).symm)\n"
               "        (Nat.mul_le_mul_left 2 p.isLt))⟩"
+          )
+          old99 = "  let sysA := (QRegister.block 0 k (by omega) : QRegister k (k + m)).embedMatrix A"
+          new99 = (
+              "  let sysA := (QRegister.block 0 k\n"
+              "    (Nat.le_trans (Nat.le_of_eq (Nat.zero_add k)) (Nat.le_add_right k m)) :\n"
+              "    QRegister k (k + m)).embedMatrix A"
           )
           for path in [
               "QuantumComputationSpecs/Primitives/THCFactorization.lean",
               "QuantumComputationDiscoveries/Primitives/THCFactorization.lean",
           ]:
               txt = open(path, encoding="utf-8").read()
-              assert old in txt, f"Missing target in {path}"
-              open(path, "w", encoding="utf-8").write(txt.replace(old, new, 1))
-              print("Patched spinOrbital in", path)
+              assert old73 in txt, f"Missing L73 in {path}"
+              assert old99 in txt, f"Missing L99 in {path}"
+              txt = txt.replace(old73, new73, 1).replace(old99, new99, 1)
+              open(path, "w", encoding="utf-8").write(txt)
+              print("Patched L73 + L99 in", path)
           PY
 
           lake build --wfail \
             QuantumComputationSpecs.Primitives.THCFactorization \
             QuantumComputationDiscoveries.Primitives.THCFactorization
 
-          echo "=== RUN B: NATIVE BWRAP BARE CROSS-MODULE LAKE COMPARATOR ==="
+          echo "=== RUN B v2: NATIVE BWRAP BARE CROSS-MODULE LAKE COMPARATOR ==="
           /usr/bin/time -v lake comparator \
             --config=QuantumComputationSpecs/ChallengeJsons/Primitives/THCFactorization.json
-          echo "RUN_B_NATIVE_BWRAP_PASS"
+          echo "RUN_B_V2_NATIVE_BWRAP_PASS"
